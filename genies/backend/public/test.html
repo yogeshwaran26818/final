@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Test Store - Aladdyn Chatbot Demo</title>
+    <style>
+        body {
+            font-family: Arial, sans-serif;
+            margin: 0;
+            padding: 20px;
+            background-color: #f5f5f5;
+        }
+        .container {
+            max-width: 1200px;
+            margin: 0 auto;
+            background: white;
+            padding: 40px;
+            border-radius: 8px;
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .header {
+            text-align: center;
+            margin-bottom: 40px;
+        }
+        .products {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(250px, 1fr));
+            gap: 20px;
+            margin-bottom: 40px;
+        }
+        .product {
+            border: 1px solid #ddd;
+            border-radius: 8px;
+            padding: 20px;
+            text-align: center;
+        }
+        .product img {
+            width: 100%;
+            height: 200px;
+            object-fit: cover;
+            border-radius: 4px;
+            margin-bottom: 10px;
+        }
+        .footer {
+            text-align: center;
+            padding: 20px;
+            background: #333;
+            color: white;
+            margin-top: 40px;
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h1>Welcome to Test Store</h1>
+            <p>Experience our amazing products with AI-powered customer support</p>
+        </div>
+
+        <div class="products">
+            <div class="product">
+               
+                <h3>Wireless Headphones</h3>
+                <p>Premium quality wireless headphones with noise cancellation</p>
+                <p><strong>$99.99</strong></p>
+                <button style="background: #667eea; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer;">Add to Cart</button>
+            </div>
+
+            <div class="product">
+             
+                <h3>Smart Watch</h3>
+                <p>Track your fitness and stay connected with this smart watch</p>
+                <p><strong>$199.99</strong></p>
+                <button style="background: #764ba2; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer;">Add to Cart</button>
+            </div>
+
+            <div class="product">
+          
+                <h3>Laptop Stand</h3>
+                <p>Ergonomic laptop stand for better posture and productivity</p>
+                <p><strong>$49.99</strong></p>
+                <button style="background: #f093fb; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer;">Add to Cart</button>
+            </div>
+
+            <div class="product">
+
+                <h3>Phone Case</h3>
+                <p>Protective phone case with wireless charging support</p>
+                <p><strong>$24.99</strong></p>
+                <button style="background: #43e97b; color: white; border: none; padding: 10px 20px; border-radius: 4px; cursor: pointer;">Add to Cart</button>
+            </div>
+        </div>
+
+        <div style="text-align: center; margin: 40px 0;">
+            <h2>Need Help?</h2>
+            <p>Our AI assistant is here to help you with any questions about our products, shipping, returns, and more!</p>
+            <p>Look for the chat button in the bottom-right corner 👉</p>
+        </div>
+    </div>
+
+    <div class="footer">
+        <p>&copy; 2024 Test Store. All rights reserved.</p>
+        <p>Powered by Aladdyn AI Assistant</p>
+    </div>
+
+    <!-- Aladdyn Chatbot Script -->
+    <script src="http://localhost:5000/chatbot.min.js?apiKey=69132ed7305d0e4722cf30da" async defer></script>
+</body>
+</html>
