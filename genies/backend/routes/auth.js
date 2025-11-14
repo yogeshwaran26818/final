@@ -15,7 +15,7 @@ router.post('/oauth', (req, res) => {
   const shopDomain = shop.includes('.myshopify.com') ? shop : `${shop}.myshopify.com`;
   const apiKey = process.env.VITE_SHOPIFY_API_KEY;
   const redirectUri = process.env.VITE_SHOPIFY_REDIRECT_URI;
-  const scopes = 'read_customers,read_inventory,read_orders,read_products,write_script_tags';
+  const scopes = 'read_customers,read_inventory,read_orders,read_products,write_script_tags,write_storefront_access_tokens';
   const state = crypto.randomBytes(16).toString('hex');
 
   const oauthUrl = `https://${shopDomain}/admin/oauth/authorize?client_id=${apiKey}&scope=${scopes}&redirect_uri=${redirectUri}&state=${state}`;
@@ -60,6 +60,31 @@ router.get('/auth', async (req, res) => {
 
     const shopData = await shopResponse.json();
 
+    // Create Storefront API access token
+    let storefrontToken = null;
+    try {
+      const storefrontResponse = await fetch(`https://${shop}/admin/api/2025-07/storefront_access_tokens.json`, {
+        method: 'POST',
+        headers: {
+          'X-Shopify-Access-Token': tokenData.access_token,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          storefront_access_token: {
+            title: 'Aladdyn Chatbot'
+          }
+        })
+      });
+      
+      if (storefrontResponse.ok) {
+        const storefrontData = await storefrontResponse.json();
+        storefrontToken = storefrontData.storefront_access_token?.access_token;
+        console.log('Created Storefront API token');
+      }
+    } catch (error) {
+      console.error('Failed to create Storefront API token:', error);
+    }
+
     // Save or update shop in database
     console.log('Saving shop:', shop, 'with name:', shopData.shop.name, 'email:', shopData.shop.email);
     
@@ -71,6 +96,7 @@ router.get('/auth', async (req, res) => {
       // Update existing shop
       shopRecord.shopName = shopData.shop.name;
       shopRecord.accessToken = tokenData.access_token;
+      shopRecord.storefrontAccessToken = storefrontToken;
       shopRecord.email = shopData.shop.email;
       await shopRecord.save();
       console.log('Updated existing shop with ID:', shopRecord._id);
@@ -81,6 +107,7 @@ router.get('/auth', async (req, res) => {
           shopName: shopData.shop.name,
           shopDomain: shop,
           accessToken: tokenData.access_token,
+          storefrontAccessToken: storefrontToken,
           email: shopData.shop.email,
         });
         await shopRecord.save();
@@ -115,7 +142,21 @@ router.get('/auth', async (req, res) => {
       const Product = (await import('../models/Product.js')).default;
 
       for (const product of products) {
-        const variant = product.variants?.[0] || {};
+        const variants = product.variants?.map(variant => ({
+          variant_id: variant.id.toString(),
+          sku: variant.sku || '',
+          price: variant.price || '0.00',
+          inventory_level: variant.inventory_quantity || 0,
+          title: variant.title || '',
+          option1: variant.option1 || null,
+          option2: variant.option2 || null,
+          option3: variant.option3 || null,
+          weight: variant.weight || 0,
+          compare_at_price: variant.compare_at_price || null
+        })) || [];
+        
+        // Extract all product images
+        const productImages = product.images?.map(img => img.src) || [];
         
         await Product.findOneAndUpdate(
           { product_id: product.id.toString() },
@@ -124,10 +165,8 @@ router.get('/auth', async (req, res) => {
             shop_id: shopRecord._id,
             product_name: product.title,
             product_description: product.body_html || '',
-            sku: variant.sku || '',
-            price: variant.price || '0.00',
-            inventory_level: variant.inventory_quantity || 0,
-            product_image_url: product.image?.src || '',
+            variants: variants,
+            product_images: productImages,
             status: product.status,
             updated_at: new Date()
           },
@@ -269,6 +308,28 @@ router.get('/auth', async (req, res) => {
         },
         { upsert: true, new: true }
       );
+
+      // Create or update chatbot script
+      const ChatbotScript = (await import('../models/ChatbotScript.js')).default;
+      
+      const scriptId = shopRecord._id.toString();
+      const scriptUrl = `http://localhost:5000/chatbot.min.js?apiKey=${scriptId}`;
+      
+      await ChatbotScript.findOneAndUpdate(
+        { shop_id: shopRecord._id },
+        {
+          shop_id: shopRecord._id,
+          script_id: scriptId,
+          script_url: scriptUrl,
+          color_gradient: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+          is_active: true,
+          updated_at: new Date()
+        },
+        { upsert: true, new: true }
+      );
+      
+      console.log('Created/updated chatbot script during OAuth');
+
     } catch (syncError) {
       console.error('Data sync failed during OAuth:', syncError);
     }

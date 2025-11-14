@@ -21,7 +21,21 @@ async function syncProducts(shopId, domain, accessToken) {
     const products = productsData.products || [];
 
     for (const product of products) {
-      const variant = product.variants?.[0] || {};
+      const variants = product.variants?.map(variant => ({
+        variant_id: variant.id.toString(),
+        sku: variant.sku || '',
+        price: variant.price || '0.00',
+        inventory_level: variant.inventory_quantity || 0,
+        title: variant.title || '',
+        option1: variant.option1 || null,
+        option2: variant.option2 || null,
+        option3: variant.option3 || null,
+        weight: variant.weight || 0,
+        compare_at_price: variant.compare_at_price || null
+      })) || [];
+      
+      // Extract all product images
+      const productImages = product.images?.map(img => img.src) || [];
       
       await Product.findOneAndUpdate(
         { product_id: product.id.toString() },
@@ -30,10 +44,8 @@ async function syncProducts(shopId, domain, accessToken) {
           shop_id: shopId,
           product_name: product.title,
           product_description: product.body_html || '',
-          sku: variant.sku || '',
-          price: variant.price || '0.00',
-          inventory_level: variant.inventory_quantity || 0,
-          product_image_url: product.image?.src || '',
+          variants: variants,
+          product_images: productImages,
           status: product.status,
           updated_at: new Date()
         },
@@ -291,21 +303,22 @@ router.post('/generate-script/:domain', async (req, res) => {
       return res.status(404).json({ error: 'Shop not found' });
     }
 
-    // Check if script already exists
-    let chatbotScript = await ChatbotScript.findOne({ shop_id: shop._id });
+    // Create or update script (handle unique constraint)
+    const scriptId = shop._id.toString();
+    const scriptUrl = `http://localhost:5000/chatbot.min.js?apiKey=${scriptId}`;
     
-    if (!chatbotScript) {
-      const scriptId = shop._id.toString();
-      const scriptUrl = `http://localhost:5000/chatbot.min.js?apiKey=${scriptId}`;
-      
-      chatbotScript = new ChatbotScript({
+    const chatbotScript = await ChatbotScript.findOneAndUpdate(
+      { shop_id: shop._id },
+      {
         shop_id: shop._id,
         script_id: scriptId,
-        script_url: scriptUrl
-      });
-      
-      await chatbotScript.save();
-    }
+        script_url: scriptUrl,
+        color_gradient: 'linear-gradient(135deg, #667eea 0%, #764ba2 100%)',
+        is_active: true,
+        updated_at: new Date()
+      },
+      { upsert: true, new: true }
+    );
 
     res.json({
       script: `<script src="${chatbotScript.script_url}" async defer></script>`,

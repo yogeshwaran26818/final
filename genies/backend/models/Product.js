@@ -19,21 +19,21 @@ const productSchema = new mongoose.Schema({
     type: String,
     default: ''
   },
-  sku: {
-    type: String,
-    default: ''
-  },
-  price: {
-    type: String,
-    required: true
-  },
-  inventory_level: {
-    type: Number,
-    default: 0
-  },
-  product_image_url: {
-    type: String,
-    default: ''
+  variants: [{
+    variant_id: { type: String, required: true },
+    sku: { type: String, default: '' },
+    price: { type: String, required: true },
+    inventory_level: { type: Number, default: 0 },
+    title: { type: String, default: '' },
+    option1: { type: String, default: null },
+    option2: { type: String, default: null },
+    option3: { type: String, default: null },
+    weight: { type: Number, default: 0 },
+    compare_at_price: { type: String, default: null }
+  }],
+  product_images: {
+    type: [String],
+    default: []
   },
   status: {
     type: String,

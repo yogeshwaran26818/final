@@ -46,17 +46,8 @@ const Dashboard = () => {
     }
   };
 
-  const handleDisconnect = async () => {
-    if (confirm('Are you sure you want to disconnect your store?')) {
-      try {
-        await fetch(`${import.meta.env.VITE_API_URL}/api/shop/disconnect/${shopDomain}`, {
-          method: 'DELETE'
-        });
-        window.location.href = '/';
-      } catch (error) {
-        console.error('Error disconnecting:', error);
-      }
-    }
+  const handleDisconnect = () => {
+    window.location.href = '/';
   };
 
 
@@ -149,7 +140,7 @@ const Dashboard = () => {
           <CardHeader>
             <CardTitle className="flex items-center">
               <Package className="h-5 w-5 mr-2" />
-              Products ({products.length})
+              Products ({products.reduce((total, product) => total + (product.variants?.length || 0), 0)} variants)
             </CardTitle>
           </CardHeader>
           <CardContent>
@@ -168,44 +159,57 @@ const Dashboard = () => {
                 </TableHeader>
                 <TableBody>
                   {products.slice(0, 10).map((product) => (
-                    <TableRow key={product.id}>
-                      <TableCell>
-                        <div className="flex items-center space-x-3">
-                          <div className="w-10 h-10 bg-gray-200 rounded-lg flex items-center justify-center overflow-hidden">
-                            {product.product_image_url ? (
-                              <img 
-                                src={product.product_image_url} 
-                                alt={product.product_name}
-                                className="w-full h-full object-cover"
-                              />
-                            ) : (
-                              <Package className="h-5 w-5 text-gray-400" />
-                            )}
+                    product.variants?.map((variant, index) => (
+                      <TableRow key={`${product._id}-${variant.variant_id}`}>
+                        <TableCell>
+                          <div className="flex items-center space-x-3">
+                            <div className="w-10 h-10 bg-gray-200 rounded-lg flex items-center justify-center overflow-hidden">
+                              {product.product_images?.[0] ? (
+                                <img 
+                                  src={product.product_images[0]} 
+                                  alt={product.product_name}
+                                  className="w-full h-full object-cover"
+                                />
+                              ) : (
+                                <Package className="h-5 w-5 text-gray-400" />
+                              )}
+                            </div>
+                            <div>
+                              <p className="font-medium">
+                                {product.product_name}
+                                {variant.title !== 'Default Title' && (
+                                  <span className="text-sm text-gray-500 ml-1">- {variant.title}</span>
+                                )}
+                              </p>
+                              <p className="text-sm text-gray-500">{variant.sku}</p>
+                            </div>
                           </div>
-                          <div>
-                            <p className="font-medium">{product.product_name}</p>
-                            <p className="text-sm text-gray-500">{product.sku}</p>
-                          </div>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <span className={`px-2 py-1 rounded-full text-xs font-medium ${
-                          product.status === 'active' 
-                            ? 'bg-green-100 text-green-800' 
-                            : 'bg-gray-100 text-gray-800'
-                        }`}>
-                          {product.status}
-                        </span>
-                      </TableCell>
-                      <TableCell>
-                        {product.inventory_level || 0}
-                      </TableCell>
-                      <TableCell>
-                        ${product.price || '0.00'}
-                      </TableCell>
-                      <TableCell>{product.sku || '-'}</TableCell>
-                    </TableRow>
-                  ))}
+                        </TableCell>
+                        <TableCell>
+                          <span className={`px-2 py-1 rounded-full text-xs font-medium ${
+                            product.status === 'active' 
+                              ? 'bg-green-100 text-green-800' 
+                              : 'bg-gray-100 text-gray-800'
+                          }`}>
+                            {product.status}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          {variant.inventory_level || 0}
+                        </TableCell>
+                        <TableCell>
+                          ${variant.price || '0.00'}
+                        </TableCell>
+                        <TableCell>{variant.sku || '-'}</TableCell>
+                      </TableRow>
+                    )) || (
+                      <TableRow key={product._id}>
+                        <TableCell colSpan={5} className="text-center text-gray-500">
+                          No variants available
+                        </TableCell>
+                      </TableRow>
+                    )
+                  )).flat()}
                 </TableBody>
               </Table>
             )}

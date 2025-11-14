@@ -134,7 +134,8 @@ router.get('/faq/:apiKey/:question', async (req, res) => {
           
           if (formattedAnswer) {
             console.log('OpenAI formatted answer successfully');
-            return res.json({ answer: formattedAnswer });
+            const responseWithHelp = `${formattedAnswer}\n\n---\n\n**Need further help?**\n\n• What is your shipping policy?\n• How can I contact customer support?\n• What is your privacy policy?\n• What are your cancellation terms?\n\nJust ask me any of these questions!`;
+            return res.json({ answer: responseWithHelp });
           }
         } else {
           console.log('OpenAI API error:', openaiResponse.status);
@@ -145,7 +146,8 @@ router.get('/faq/:apiKey/:question', async (req, res) => {
     }
 
     // Fallback to original content if OpenAI fails
-    res.json({ answer: policyContent });
+    const responseWithHelp = `${policyContent}\n\n---\n\n**Need further help?**\n\n• What is your shipping policy?\n• How can I contact customer support?\n• What is your privacy policy?\n• What are your cancellation terms?\n\nJust ask me any of these questions!`;
+    res.json({ answer: responseWithHelp });
   } catch (error) {
     console.error('FAQ error:', error);
     res.json({ answer: 'Sorry, I\'m unable to answer that question right now. Please try again later.' });

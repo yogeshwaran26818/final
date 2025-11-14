@@ -13,6 +13,10 @@ const shopSchema = new mongoose.Schema({
     type: String,
     required: true
   },
+  storefrontAccessToken: {
+    type: String,
+    default: null
+  },
   email: {
     type: String,
     required: true

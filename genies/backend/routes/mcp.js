@@ -40,28 +40,119 @@ const tools = [
       },
       required: ["action", "product_id"]
     }
+  },
+  {
+    name: "search_products",
+    description: "Search products by description, color, features, or any product details",
+    parameters: {
+      type: "object",
+      properties: {
+        query: { type: "string" }
+      },
+      required: ["query"]
+    }
   }
 ];
 
 // Tool implementations
 const toolImplementations = {
+  search_products: async (shopId, query) => {
+    try {
+      // Extract keywords from query
+      const keywords = query.toLowerCase().split(/\s+/).filter(word => 
+        word.length > 2 && !['the', 'and', 'you', 'have', 'any', 'are', 'there', 'do', 'does'].includes(word)
+      );
+      
+      const searchConditions = keywords.map(keyword => ({
+        $or: [
+          { product_name: { $regex: keyword, $options: 'i' } },
+          { product_description: { $regex: keyword, $options: 'i' } },
+          { 'variants.title': { $regex: keyword, $options: 'i' } }
+        ]
+      }));
+      
+      const products = await Product.find({ 
+        shop_id: shopId,
+        $and: searchConditions
+      });
+      
+      if (products.length === 0) {
+        // Fallback: try partial matching with any keyword
+        const fallbackProducts = await Product.find({ 
+          shop_id: shopId,
+          $or: keywords.map(keyword => ({
+            $or: [
+              { product_name: { $regex: keyword, $options: 'i' } },
+              { product_description: { $regex: keyword, $options: 'i' } },
+              { 'variants.title': { $regex: keyword, $options: 'i' } }
+            ]
+          }))
+        });
+        
+        if (fallbackProducts.length === 0) {
+          return { type: "text", message: "No products found matching your search." };
+        }
+        
+        const productInfo = fallbackProducts.map(p => ({
+          name: p.product_name,
+          description: p.product_description,
+          variants: p.variants.map(v => v.title).join(', '),
+          images: p.product_images
+        }));
+        
+        return {
+          type: "product_search",
+          products: productInfo,
+          query: query
+        };
+      }
+      
+      // Get product descriptions for LLM processing
+      const productInfo = products.map(p => ({
+        name: p.product_name,
+        description: p.product_description,
+        variants: p.variants.map(v => v.title).join(', '),
+        images: p.product_images
+      }));
+      
+      return {
+        type: "product_search",
+        products: productInfo,
+        query: query
+      };
+    } catch (error) {
+      return { type: "error", message: "Failed to search products" };
+    }
+  },
   get_products: async (shopId) => {
     try {
-      const products = await Product.find({ shop_id: shopId }).select('product_name price product_image_url inventory_level');
+      const products = await Product.find({ shop_id: shopId }).select('product_name variants product_images');
+      const productData = [];
+      
+      products.forEach(product => {
+        if (product.variants && product.variants.length > 0) {
+          product.variants.forEach(variant => {
+            productData.push({
+              id: variant.variant_id,
+              name: `${product.product_name}${variant.title !== 'Default Title' ? ` - ${variant.title}` : ''}`,
+              price: variant.price,
+              image: product.product_images?.[0] || '/placeholder-product.jpg',
+              sku: variant.sku,
+              inventory: variant.inventory_level,
+              button: {
+                text: variant.inventory_level > 0 ? "Add to Cart" : "Out of Stock",
+                action: variant.inventory_level > 0 ? "add_to_cart" : null,
+                product_id: variant.variant_id,
+                disabled: variant.inventory_level <= 0
+              }
+            });
+          });
+        }
+      });
+      
       return {
         type: "products_carousel",
-        data: products.map(product => ({
-          id: product._id,
-          name: product.product_name,
-          price: product.price,
-          image: product.product_image_url || '/placeholder-product.jpg',
-          button: {
-            text: product.inventory_level > 0 ? "Add to Cart" : "Out of Stock",
-            action: product.inventory_level > 0 ? "add_to_cart" : null,
-            product_id: product._id.toString(),
-            disabled: product.inventory_level <= 0
-          }
-        }))
+        data: productData
       };
     } catch (error) {
       return { type: "error", message: "Failed to fetch products" };
@@ -81,12 +172,12 @@ const toolImplementations = {
       const totalPrice = cart.products.reduce((sum, p) => sum + (parseFloat(p.price) * p.quantity), 0);
       const totalItems = cart.products.reduce((sum, p) => sum + p.quantity, 0);
       
-      // Create checkout URL with cart data
-      const checkoutUrl = `http://localhost:3000/checkout?total=${totalPrice.toFixed(2)}&items=${totalItems}`;
+      // Create checkout URL for immediate use (use backend port)
+      const checkoutUrl = `http://localhost:5000/api/mcp/checkout?shop=${shopId}&customer=${customerId}`;
       
       return {
         type: "products_carousel",
-        message: `🛒 Your Cart (${totalItems} item${totalItems > 1 ? 's' : ''}) - Total: $${totalPrice.toFixed(2)}\n\n💳 Ready to checkout? [Click here to complete your purchase](${checkoutUrl})`,
+        message: `🛒 Your Cart (${totalItems} item${totalItems > 1 ? 's' : ''}) - Total: $${totalPrice.toFixed(2)}\n\n💳 Ready to checkout? [Click here to complete your purchase securely through Shopify](${checkoutUrl})`,
         data: cart.products.map(product => ({
           id: product.product_id,
           name: `${product.product_name}\nQty: ${product.quantity} | Subtotal: $${(parseFloat(product.price) * product.quantity).toFixed(2)}`,
@@ -104,8 +195,10 @@ const toolImplementations = {
     try {
       const { action, product_id, quantity = 1 } = params;
       
-      // Get product and check inventory
-      const product = await Product.findById(product_id);
+      // Get product by variant ID
+      const product = await Product.findOne({
+        'variants.variant_id': product_id
+      });
       if (!product) {
         return { type: "error", message: "Product not found" };
       }
@@ -120,22 +213,28 @@ const toolImplementations = {
         });
       }
       
-      const existingProductIndex = cart.products.findIndex(p => p.product_id.toString() === product_id);
+      const existingProductIndex = cart.products.findIndex(p => p.product_id === product_id);
       
       switch (action) {
         case 'add':
+          // Find variant
+          const variant = product.variants?.find(v => v.variant_id === product_id) || product.variants?.[0];
+          if (!variant) {
+            return { type: "error", message: `Variant not found for ${product.product_name}` };
+          }
+          
           // Check inventory
-          if (product.inventory_level <= 0) {
+          if (variant.inventory_level <= 0) {
             return { type: "error", message: `${product.product_name} is OUT OF STOCK` };
           }
           
           const currentQty = existingProductIndex >= 0 ? cart.products[existingProductIndex].quantity : 0;
           const totalRequested = currentQty + quantity;
           
-          if (totalRequested > product.inventory_level) {
+          if (totalRequested > variant.inventory_level) {
             return { 
               type: "error", 
-              message: `Only ${product.inventory_level} ${product.product_name} available. You already have ${currentQty} in cart.` 
+              message: `Only ${variant.inventory_level} ${product.product_name} available. You already have ${currentQty} in cart.` 
             };
           }
           
@@ -143,10 +242,10 @@ const toolImplementations = {
             cart.products[existingProductIndex].quantity += quantity;
           } else {
             cart.products.push({
-              product_id: product._id,
-              product_name: product.product_name,
-              price: product.price,
-              product_image_url: product.product_image_url || '',
+              product_id: variant.variant_id,
+              product_name: `${product.product_name}${variant.title !== 'Default Title' ? ` - ${variant.title}` : ''}`,
+              price: variant.price,
+              product_image_url: product.product_images?.[0] || '',
               quantity: quantity
             });
           }
@@ -163,10 +262,11 @@ const toolImplementations = {
             if (quantity <= 0) {
               cart.products.splice(existingProductIndex, 1);
             } else {
-              if (quantity > product.inventory_level) {
+              const variant = product.variants?.find(v => v.variant_id === product_id) || product.variants?.[0];
+              if (quantity > variant?.inventory_level) {
                 return { 
                   type: "error", 
-                  message: `Only ${product.inventory_level} ${product.product_name} available` 
+                  message: `Only ${variant?.inventory_level} ${product.product_name} available` 
                 };
               }
               cart.products[existingProductIndex].quantity = quantity;
@@ -197,49 +297,261 @@ const toolImplementations = {
 // Session storage for verification flow
 const userSessions = new Map();
 
-// Create Stripe checkout session
+// Checkout redirect endpoint
+router.get('/checkout', async (req, res) => {
+  try {
+    const { shop: shopId, customer: customerId } = req.query;
+    
+    if (!shopId || !customerId) {
+      return res.status(400).send('Missing shop or customer ID');
+    }
+
+    // Get cart from database
+    const cart = await Cart.findOne({ customer_id: customerId, shop_id: shopId });
+    if (!cart || cart.products.length === 0) {
+      return res.status(400).send('Cart is empty');
+    }
+
+    // Get shop info for Storefront API
+    const Shop = (await import('../models/Shop.js')).default;
+    const shop = await Shop.findById(shopId);
+    if (!shop) {
+      return res.status(404).send('Shop not found');
+    }
+
+    console.log('Shop info:', {
+      domain: shop.shopDomain,
+      hasStorefrontToken: !!shop.storefrontAccessToken,
+      hasAccessToken: !!shop.accessToken
+    });
+
+    // Check if we have a storefront access token
+    if (!shop.storefrontAccessToken) {
+      console.log('No Storefront API token, using fallback checkout');
+      // Fallback: redirect to shop's cart page
+      const cartUrl = `https://${shop.shopDomain}/cart`;
+      return res.redirect(cartUrl);
+    }
+
+    // Prepare cart lines for Shopify
+    const lines = cart.products.map(product => ({
+      quantity: product.quantity,
+      merchandiseId: `gid://shopify/ProductVariant/${product.product_id}`
+    }));
+
+    console.log('Cart lines:', lines);
+
+    // Create Shopify cart using Storefront API
+    const storefrontResponse = await fetch(`https://${shop.shopDomain}/api/2023-10/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Storefront-Access-Token': shop.storefrontAccessToken
+      },
+      body: JSON.stringify({
+        query: `
+          mutation cartCreate($input: CartInput!) {
+            cartCreate(input: $input) {
+              cart {
+                id
+                checkoutUrl
+                totalQuantity
+                cost {
+                  totalAmount {
+                    amount
+                    currencyCode
+                  }
+                }
+              }
+              userErrors {
+                field
+                message
+              }
+            }
+          }
+        `,
+        variables: {
+          input: {
+            lines: lines
+          }
+        }
+      })
+    });
+
+    console.log('Storefront API response status:', storefrontResponse.status);
+    const storefrontData = await storefrontResponse.json();
+    console.log('Storefront API response:', JSON.stringify(storefrontData, null, 2));
+    
+    if (storefrontData.data?.cartCreate?.cart) {
+      const shopifyCart = storefrontData.data.cartCreate.cart;
+      console.log('Redirecting to:', shopifyCart.checkoutUrl);
+      res.redirect(shopifyCart.checkoutUrl);
+    } else {
+      console.error('Shopify cart creation failed:', storefrontData);
+      // Fallback: redirect to shop's cart page
+      const cartUrl = `https://${shop.shopDomain}/cart`;
+      res.redirect(cartUrl);
+    }
+
+  } catch (error) {
+    console.error('Checkout redirect error:', error);
+    res.status(500).send('Failed to create checkout session');
+  }
+});
+
+// Create Shopify checkout session
 router.post('/create-checkout', async (req, res) => {
   try {
-    const { cartItems, totalAmount } = req.body;
+    const { shopId, customerId } = req.body;
     
-    // For demo purposes, create a simple checkout URL
-    const checkoutUrl = `http://localhost:3000/checkout?amount=${totalAmount}&items=${cartItems.length}`;
+    // Get cart from database
+    const cart = await Cart.findOne({ customer_id: customerId, shop_id: shopId });
+    if (!cart || cart.products.length === 0) {
+      return res.status(400).json({ error: 'Cart is empty' });
+    }
+
+    // Get shop info for Storefront API
+    const Shop = (await import('../models/Shop.js')).default;
+    const shop = await Shop.findById(shopId);
+    if (!shop) {
+      return res.status(404).json({ error: 'Shop not found' });
+    }
+
+    // Prepare cart lines for Shopify
+    const lines = cart.products.map(product => ({
+      quantity: product.quantity,
+      merchandiseId: `gid://shopify/ProductVariant/${product.product_id}`
+    }));
+
+    // Create Shopify cart using Storefront API
+    const storefrontResponse = await fetch(`https://${shop.shopDomain}/api/2023-10/graphql.json`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Shopify-Storefront-Access-Token': shop.storefrontAccessToken || shop.accessToken
+      },
+      body: JSON.stringify({
+        query: `
+          mutation cartCreate($input: CartInput!) {
+            cartCreate(input: $input) {
+              cart {
+                id
+                checkoutUrl
+                totalQuantity
+                cost {
+                  totalAmount {
+                    amount
+                    currencyCode
+                  }
+                }
+              }
+              userErrors {
+                field
+                message
+              }
+            }
+          }
+        `,
+        variables: {
+          input: {
+            lines: lines
+          }
+        }
+      })
+    });
+
+    const storefrontData = await storefrontResponse.json();
     
-    res.json({ checkout_url: checkoutUrl });
+    if (storefrontData.data?.cartCreate?.cart) {
+      const shopifyCart = storefrontData.data.cartCreate.cart;
+      res.json({ 
+        checkout_url: shopifyCart.checkoutUrl,
+        cart_id: shopifyCart.id,
+        total_quantity: shopifyCart.totalQuantity,
+        total_amount: shopifyCart.cost?.totalAmount?.amount
+      });
+    } else {
+      console.error('Shopify cart creation error:', storefrontData);
+      res.status(500).json({ error: 'Failed to create Shopify checkout' });
+    }
+
   } catch (error) {
     console.error('Checkout creation error:', error);
     res.status(500).json({ error: 'Failed to create checkout session' });
   }
 });
 
-// Stripe webhook endpoint
-router.post('/stripe-webhook', express.raw({type: 'application/json'}), (req, res) => {
-  const sig = req.headers['stripe-signature'];
-  const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET;
-  
-  let event;
-  
+// Shopify webhook endpoint for order completion
+router.post('/shopify-webhook/orders/paid', express.raw({type: 'application/json'}), async (req, res) => {
   try {
-    event = JSON.parse(req.body.toString());
-    console.log('Stripe webhook received:', event.type);
-  } catch (err) {
-    console.log('Webhook signature verification failed.', err.message);
-    return res.status(400).send(`Webhook Error: ${err.message}`);
+    const order = JSON.parse(req.body.toString());
+    console.log('Shopify order paid webhook received:', order.id);
+    
+    // Find customer and clear their cart
+    const Customer = (await import('../models/Customer.js')).default;
+    const customer = await Customer.findOne({ 
+      customer_id: order.customer?.id?.toString() 
+    });
+    
+    if (customer) {
+      // Clear the customer's cart after successful payment
+      await Cart.findOneAndDelete({ 
+        customer_id: customer._id,
+        shop_id: customer.shop_id 
+      });
+      console.log('Cart cleared for customer:', customer._id);
+    }
+    
+    res.status(200).send('OK');
+  } catch (error) {
+    console.error('Shopify webhook error:', error);
+    res.status(500).send('Error');
   }
-  
-  // Handle the event
-  switch (event.type) {
-    case 'payment_intent.succeeded':
-      console.log('Payment succeeded:', event.data.object.id);
-      break;
-    case 'checkout.session.completed':
-      console.log('Checkout completed:', event.data.object.id);
-      break;
-    default:
-      console.log(`Unhandled event type ${event.type}`);
+});
+
+// Variant selection endpoint
+router.post('/select-variant', async (req, res) => {
+  try {
+    const { variant_id, sessionId } = req.body;
+    
+    if (!variant_id || !sessionId) {
+      return res.status(400).json({ error: 'Missing variant_id or sessionId' });
+    }
+
+    // Get session
+    const session = userSessions.get(sessionId);
+    if (!session || !session.awaitingVariantSelection) {
+      return res.status(400).json({ error: 'No pending variant selection' });
+    }
+
+    // Add variant to cart
+    const cartParams = {
+      action: session.pendingProduct.action,
+      product_id: variant_id,
+      quantity: session.pendingProduct.quantity
+    };
+
+    const toolResult = await toolImplementations.update_cart(
+      session.pendingProduct.productId.split('_')[0], // Extract shopId if needed
+      session.customerId,
+      cartParams
+    );
+
+    // Clear session state
+    session.awaitingVariantSelection = false;
+    session.pendingProduct = null;
+    userSessions.set(sessionId, session);
+
+    res.json({
+      type: toolResult.type,
+      message: toolResult.message,
+      data: toolResult.data || toolResult.cart || null
+    });
+
+  } catch (error) {
+    console.error('Variant selection error:', error);
+    res.status(500).json({ error: 'Failed to add variant to cart' });
   }
-  
-  res.json({received: true});
 });
 
 // MCP Chat endpoint
@@ -267,24 +579,110 @@ router.post('/chat', async (req, res) => {
       apiKey: process.env.OPENAI_API_KEY
     });
 
-    // Use GPT-4o mini to determine which tool to use
-    const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages: [
-        {
-          role: "system",
-          content: `You are an AI assistant for an e-commerce store. Analyze the user's message and determine which tool to use.
+    // Check if user wants to see product images using LLM
+    if (session.searchResults) {
+      const imageRequestCheck = await openai.chat.completions.create({
+        model: "gpt-4o-mini",
+        messages: [
+          {
+            role: "system",
+            content: `Analyze if the user is asking to see product images. Respond with only "YES" or "NO".
+
+Examples:
+- "yes" → YES
+- "pls provide" → YES
+- "show me" → YES
+- "no thanks" → NO
+- "tell me more" → NO`
+          },
+          {
+            role: "user",
+            content: message
+          }
+        ],
+        temperature: 0.1,
+        max_tokens: 5
+      });
+      
+      if (imageRequestCheck.choices[0].message.content.trim().toUpperCase() === 'YES') {
+        const images = session.searchResults.flatMap(p => p.images).filter(img => img);
+        session.searchResults = null; // Clear after use
+        userSessions.set(sessionId, session);
+        
+        if (images.length > 0) {
+          return res.json({
+            type: "images",
+            message: "Here are the product images:",
+            images: images.slice(0, 5) // Limit to 5 images
+          });
+        } else {
+          return res.json({
+            type: "text",
+            message: "Sorry, no images are available for these products."
+          });
+        }
+      }
+    }
+
+    // Get chat history for context
+    const chatHistory = await getChatHistory(session.conversationId);
+
+    // Check if user is in variant selection mode
+    if (session.awaitingVariantSelection) {
+      // Force update_cart tool for variant selection responses
+      const aiResponse = {
+        tool: "update_cart",
+        reasoning: "User is selecting a variant",
+        response_text: "Adding selected variant to cart..."
+      };
+      
+      if (aiResponse.tool === "update_cart") {
+        // Extract cart parameters from user message with chat history
+        const cartParams = await extractCartParams(message, shopId, session, chatHistory);
+        if (cartParams.needsVariantSelection) {
+          return res.json(cartParams.variantSelectionData);
+        }
+        if (cartParams.error && !cartParams.needsVariantSelection) {
+          return res.json({
+            type: 'error',
+            message: cartParams.error
+          });
+        }
+        
+        // Clear variant selection state if successful
+        session.awaitingVariantSelection = false;
+        session.pendingProduct = null;
+        userSessions.set(sessionId, session);
+        
+        const toolResult = await toolImplementations[aiResponse.tool](shopId, session.customerId, cartParams);
+        
+        return res.json({
+          type: toolResult.type,
+          message: toolResult.message || aiResponse.response_text,
+          data: toolResult.data || toolResult.cart || null,
+          error: toolResult.type === 'error' ? toolResult.message : null
+        });
+      }
+    }
+    
+    // Build messages array with history
+    const messages = [
+      {
+        role: "system",
+        content: `You are an AI assistant for an e-commerce store. Analyze the user's message and determine which tool to use.
 
 Available tools:
 - get_products: Use when user asks about products, inventory, what's available, store items, catalog, etc.
 - get_cart: Use when user asks about their cart, what's in cart, cart contents, view cart, etc.
 - update_cart: Use when user wants to add items to cart, remove from cart, or update cart quantities
+- search_products: Use when user asks about specific product features, colors, materials, or searches for products by description
 
 Respond with JSON in this format:
 {
   "tool": "tool_name",
   "reasoning": "why this tool was chosen",
-  "response_text": "friendly response to show while loading"
+  "response_text": "friendly response to show while loading",
+  "query": "search query for search_products tool (only if using search_products)"
 }
 
 If no tool is needed, use:
@@ -292,12 +690,22 @@ If no tool is needed, use:
   "tool": "none",
   "response_text": "direct response to user"
 }`
-        },
-        {
-          role: "user",
-          content: message
-        }
-      ],
+      }
+    ];
+    
+    // Add chat history for context
+    chatHistory.forEach(msg => {
+      messages.push({ role: "user", content: msg.user_msg });
+      messages.push({ role: "assistant", content: msg.bot_response });
+    });
+    
+    // Add current message
+    messages.push({ role: "user", content: message });
+
+    // Use GPT-4o mini to determine which tool to use
+    const completion = await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: messages,
       temperature: 0.3
     });
 
@@ -315,17 +723,38 @@ If no tool is needed, use:
       let toolResult;
       
       if (aiResponse.tool === 'update_cart') {
-        // Extract cart parameters from user message
-        const cartParams = await extractCartParams(message, shopId);
-        if (cartParams.error) {
+        // Extract cart parameters from user message with chat history
+        const cartParams = await extractCartParams(message, shopId, session, chatHistory);
+        if (cartParams.needsVariantSelection) {
+          // Update session to await variant selection
+          session.awaitingVariantSelection = true;
+          session.pendingProduct = {
+            productId: cartParams.product._id,
+            action: cartParams.pendingAction.action,
+            quantity: cartParams.pendingAction.quantity
+          };
+          userSessions.set(sessionId, session);
+          
+          return res.json(cartParams.variantSelectionData);
+        }
+        if (cartParams.error && !cartParams.needsVariantSelection) {
           return res.json({
             type: 'error',
             message: cartParams.error
           });
         }
+        
         toolResult = await toolImplementations[aiResponse.tool](shopId, session.customerId, cartParams);
       } else if (aiResponse.tool === 'get_cart') {
         toolResult = await toolImplementations[aiResponse.tool](shopId, session.customerId);
+      } else if (aiResponse.tool === 'search_products') {
+        toolResult = await toolImplementations[aiResponse.tool](shopId, aiResponse.query || message);
+        
+        if (toolResult.type === 'product_search') {
+          // Process with LLM and ask about images
+          const searchResponse = await processProductSearch(toolResult.products, toolResult.query, sessionId);
+          return res.json(searchResponse);
+        }
       } else {
         toolResult = await toolImplementations[aiResponse.tool](shopId);
       }
@@ -548,33 +977,115 @@ Examples:
 
 
 // Extract cart parameters from user message
-async function extractCartParams(message, shopId) {
+async function extractCartParams(message, shopId, session, chatHistory = []) {
   try {
     const openai = new OpenAI({
       apiKey: process.env.OPENAI_API_KEY
     });
 
-    // First extract product name and action
-    const completion = await openai.chat.completions.create({
-      model: "gpt-4o-mini",
-      messages: [
-        {
-          role: "system",
-          content: `Extract cart action and product name from the user message. Return JSON with action, product_name, and quantity.
+    // Check if user is responding to variant selection
+    if (session.awaitingVariantSelection) {
+      const product = await Product.findById(session.pendingProduct.productId);
+      if (!product) {
+        return { error: 'Product not found' };
+      }
+
+      // Clean message by removing common prefixes
+      let cleanMessage = message.toLowerCase().trim();
+      cleanMessage = cleanMessage.replace(/^(add|i want|give me|get me)\s+/i, '');
+      cleanMessage = cleanMessage.replace(/\s+(to my cart|to cart)$/i, '');
+
+      // Find variant by number, title, or price
+      console.log('Looking for variant in:', product.variants.map(v => ({ title: v.title, price: v.price })));
+      console.log('Clean message:', cleanMessage);
+      
+      let variant = null;
+      
+      // Check for numeric selection (1, 2, 3, etc.)
+      const numMatch = cleanMessage.match(/^(\d+)$/);
+      if (numMatch) {
+        const index = parseInt(numMatch[1]) - 1;
+        if (index >= 0 && index < product.variants.length) {
+          variant = product.variants[index];
+          console.log('Numeric selection found:', variant.title);
+        }
+      }
+      
+      // If no numeric match, try other methods
+      if (!variant) {
+        variant = product.variants.find(v => {
+          const variantTitle = v.title.toLowerCase();
+          
+          // Price match first (most specific)
+          if (cleanMessage.includes(v.price)) {
+            console.log('Price match found:', v.title, v.price);
+            return true;
+          }
+          
+          // Full title match (more specific than partial)
+          if (variantTitle === cleanMessage.replace(/\s*-\s*\$[\d.]+/g, '').trim()) {
+            console.log('Full title match found:', v.title);
+            return true;
+          }
+          
+          // Partial title match (but not if it matches a shorter variant name)
+          if (cleanMessage.includes(variantTitle) && variantTitle.length > 10) {
+            console.log('Partial title match found:', v.title);
+            return true;
+          }
+          
+          return false;
+        });
+      }
+      
+      console.log('Selected variant:', variant ? variant.title : 'None found');
+
+      if (!variant) {
+        const variantList = product.variants.map(v => v.title).join(', ');
+        return { 
+          error: `Variant not found. Available variants: ${variantList}`,
+          needsVariantSelection: true,
+          product: product,
+          variants: product.variants
+        };
+      }
+
+      return {
+        action: session.pendingProduct.action,
+        product_id: variant.variant_id,
+        quantity: session.pendingProduct.quantity,
+        selectedVariant: variant
+      };
+    }
+
+    // Build messages with chat history for context
+    const messages = [
+      {
+        role: "system",
+        content: `Extract cart action and product name from the user message. Use chat history to resolve references like "that", "it", "those". Return JSON with action, product_name, and quantity.
 
 Actions: "add", "remove", "update"
 
 Examples:
 - "Add wireless headphones to cart" → {"action": "add", "product_name": "wireless headphones", "quantity": 1}
-- "can you add the collection snowboard: liquid to my cart" → {"action": "add", "product_name": "snowboard: liquid", "quantity": 1}
-- "Remove smart watch from cart" → {"action": "remove", "product_name": "smart watch", "quantity": 0}
-- "Add 2 phone cases" → {"action": "add", "product_name": "phone cases", "quantity": 2}`
-        },
-        {
-          role: "user",
-          content: message
-        }
-      ],
+- "add that to my cart" (after discussing red shirts) → {"action": "add", "product_name": "red shirts", "quantity": 1}
+- "Remove smart watch from cart" → {"action": "remove", "product_name": "smart watch", "quantity": 0}`
+      }
+    ];
+    
+    // Add chat history for context
+    chatHistory.forEach(msg => {
+      messages.push({ role: "user", content: msg.user_msg });
+      messages.push({ role: "assistant", content: msg.bot_response });
+    });
+    
+    // Add current message
+    messages.push({ role: "user", content: message });
+
+    // First extract product name and action
+    const completion = await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: messages,
       temperature: 0.1,
       max_tokens: 50
     });
@@ -582,24 +1093,146 @@ Examples:
     const result = JSON.parse(completion.choices[0].message.content);
     
     // Find product by name in database
-    const product = await Product.findOne({
+    let product = await Product.findOne({
       shop_id: shopId,
       product_name: { $regex: result.product_name, $options: 'i' }
     });
+    
+    // If not found, try to find by variant pattern (Product Name - Variant Name)
+    if (!product && result.product_name.includes(' - ')) {
+      const parts = result.product_name.split(' - ');
+      const baseProductName = parts[0].trim();
+      const variantName = parts.slice(1).join(' - ').trim();
+      
+      product = await Product.findOne({
+        shop_id: shopId,
+        product_name: { $regex: baseProductName, $options: 'i' }
+      });
+      
+      if (product) {
+        // Find the specific variant
+        const variant = product.variants?.find(v => 
+          v.title.toLowerCase().includes(variantName.toLowerCase()) ||
+          variantName.toLowerCase().includes(v.title.toLowerCase())
+        );
+        
+        if (variant) {
+          return {
+            action: result.action || 'add',
+            product_id: variant.variant_id,
+            quantity: result.quantity || 1
+          };
+        }
+      }
+    }
     
     if (!product) {
       console.log('Product not found:', result.product_name);
       return { action: 'add', product_id: null, quantity: 1, error: `Product "${result.product_name}" not found` };
     }
     
+    // Check if product has multiple variants
+    if (product.variants && product.variants.length > 1) {
+      return {
+        needsVariantSelection: true,
+        product: product,
+        variants: product.variants,
+        pendingAction: {
+          action: result.action || 'add',
+          quantity: result.quantity || 1
+        },
+        variantSelectionData: {
+          type: "variant_selection",
+          message: `Please select which variant you want to add to your cart:\n\n${product.variants.map((v, index) => 
+            `${index + 1}. ${v.title} - $${v.price} ${v.inventory_level > 0 ? '✅ In Stock' : '❌ Out of Stock'}`
+          ).join('\n')}\n\nReply with the number (1, 2, 3, etc.) of your choice:`,
+          product_name: product.product_name,
+          variants: product.variants.map(v => ({
+            variant_id: v.variant_id,
+            title: v.title,
+            price: v.price,
+            inventory_level: v.inventory_level,
+            available: v.inventory_level > 0
+          }))
+        }
+      };
+    }
+    
+    // Use first variant ID if available
+    const variantId = product.variants?.[0]?.variant_id || product._id.toString();
+    
     return {
       action: result.action || 'add',
-      product_id: product._id.toString(),
+      product_id: variantId,
       quantity: result.quantity || 1
     };
   } catch (error) {
     console.error('Error extracting cart params:', error);
     return { action: 'add', product_id: null, quantity: 1, error: 'Failed to parse request' };
+  }
+}
+
+// Process product search with LLM
+async function processProductSearch(products, query, sessionId) {
+  try {
+    const openai = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY
+    });
+
+    const productInfo = products.map(p => 
+      `Product: ${p.name}\nDescription: ${p.description}\nVariants: ${p.variants}`
+    ).join('\n\n');
+
+    const completion = await openai.chat.completions.create({
+      model: "gpt-4o-mini",
+      messages: [
+        {
+          role: "system",
+          content: `You are a helpful e-commerce assistant. Based on the user's query and product information, provide a helpful response about the products. Be conversational and highlight relevant features. Always end with: "Would you like to see the product images?"`
+        },
+        {
+          role: "user",
+          content: `Query: ${query}\n\nProducts:\n${productInfo}`
+        }
+      ],
+      temperature: 0.7
+    });
+
+    const response = completion.choices[0].message.content;
+    
+    // Store products in session for image display
+    let session = userSessions.get(sessionId) || {};
+    session.searchResults = products;
+    userSessions.set(sessionId, session);
+
+    return {
+      type: "text",
+      message: response
+    };
+  } catch (error) {
+    return {
+      type: "error",
+      message: "Found products but couldn't process the information."
+    };
+  }
+}
+
+// Get last 5 chat messages for context
+async function getChatHistory(conversationId) {
+  if (!conversationId) return [];
+  
+  try {
+    const conversation = await Conversation.findOne({ conversationId })
+      .select('messages')
+      .lean();
+    
+    if (!conversation || !conversation.messages) return [];
+    
+    // Return last 5 messages
+    return conversation.messages.slice(-5);
+  } catch (error) {
+    console.error('Error getting chat history:', error);
+    return [];
   }
 }
 
